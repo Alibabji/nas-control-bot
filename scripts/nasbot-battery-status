@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+
+POWER_SUPPLY = Path("/sys/class/power_supply")
+
+
+def read_text(path):
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    value = read_text(path)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def first_device(prefixes=(), type_name=None):
+    for device in sorted(POWER_SUPPLY.glob("*")):
+        if prefixes and not any(device.name.startswith(prefix) for prefix in prefixes):
+            continue
+        if type_name and read_text(device / "type") != type_name:
+            continue
+        if read_text(device / "present") == "0":
+            continue
+        return device
+    return None
+
+
+def format_duration(hours):
+    if hours is None or hours < 0:
+        return "Unavailable"
+    total_minutes = int(round(hours * 60))
+    h, m = divmod(total_minutes, 60)
+    if h > 0 and m > 0:
+        return f"{h}h {m}m"
+    if h > 0:
+        return f"{h}h"
+    return f"{m}m"
+
+
+def numeric_pair(device, now_names, full_names, rate_names):
+    now = next((read_int(device / name) for name in now_names if read_int(device / name) is not None), None)
+    full = next((read_int(device / name) for name in full_names if read_int(device / name) is not None), None)
+    rate = next((read_int(device / name) for name in rate_names if read_int(device / name) is not None), None)
+    return now, full, rate
+
+
+def snapshot():
+    battery = first_device(("BAT",), None)
+    ac = first_device(("ADP", "AC", "ACAD", "Mains"), None) or first_device(type_name="Mains")
+
+    if battery is None:
+        return {
+            "stateKey": "no-battery",
+            "stateLabel": "No battery detected",
+            "percent": None,
+            "percentText": "Unavailable",
+            "acOnline": read_text(ac / "online") == "1" if ac else None,
+            "acText": "Plugged in" if ac and read_text(ac / "online") == "1" else "Unknown",
+            "status": "Unknown",
+            "timeText": "Unavailable",
+            "healthText": "Unavailable",
+            "cycleCount": "Unavailable",
+            "summary": "No battery device was found under /sys/class/power_supply.",
+        }
+
+    status = read_text(battery / "status") or "Unknown"
+    status_norm = status.lower()
+    percent = read_int(battery / "capacity")
+    percent_text = f"{percent}%" if percent is not None else "Unavailable"
+    ac_online = read_text(ac / "online") == "1" if ac else False
+    ac_text = "Plugged in" if ac_online else "On battery"
+
+    now, full, rate = numeric_pair(
+        battery,
+        ("energy_now", "charge_now"),
+        ("energy_full", "charge_full"),
+        ("power_now", "current_now"),
+    )
+
+    full_design = next(
+        (
+            read_int(battery / name)
+            for name in ("energy_full_design", "charge_full_design")
+            if read_int(battery / name) is not None
+        ),
+        None,
+    )
+
+    if full and full_design:
+        health_text = f"{full / full_design * 100:.1f}% of design"
+    else:
+        health_text = "Unavailable"
+
+    cycle_count = read_text(battery / "cycle_count") or "Unavailable"
+
+    if ac_online and (status_norm in {"full", "fully-charged"} or (percent or 0) >= 99 and (rate or 0) == 0):
+        state_key = "plugged-in-full"
+        state_label = "Plugged in, fully charged"
+        time_text = "Battery full"
+    elif ac_online and status_norm == "charging":
+        state_key = "plugged-in-charging"
+        state_label = "Plugged in, charging"
+        if now is not None and full is not None and rate and rate > 0:
+            time_text = f"{format_duration((full - now) / rate)} until full"
+        else:
+            time_text = "Unavailable"
+    elif ac_online:
+        state_key = "plugged-in-not-charging"
+        state_label = "Plugged in, not charging"
+        time_text = "Unavailable" if (percent or 0) < 99 else "Battery full"
+    else:
+        state_key = "on-battery"
+        state_label = "On battery"
+        if now is not None and rate and rate > 0:
+            time_text = f"{format_duration(now / rate)} until empty"
+        else:
+            time_text = "Unavailable"
+
+    return {
+        "stateKey": state_key,
+        "stateLabel": state_label,
+        "percent": percent,
+        "percentText": percent_text,
+        "acOnline": ac_online,
+        "acText": ac_text,
+        "status": status,
+        "timeText": time_text,
+        "healthText": health_text,
+        "cycleCount": cycle_count,
+        "summary": f"{state_label}; battery {percent_text}; {time_text}",
+    }
+
+
+def print_text(data):
+    lines = [
+        f"Battery state: {data['stateLabel']}",
+        f"Power: {data['acText']}",
+        f"Battery: {data['percentText']}",
+        f"Kernel status: {data['status']}",
+        f"Estimate: {data['timeText']}",
+        f"Health: {data['healthText']}",
+        f"Cycle count: {data['cycleCount']}",
+    ]
+    print("\n".join(lines))
+
+
+def main():
+    data = snapshot()
+    if "--json" in sys.argv[1:]:
+        print(json.dumps(data, separators=(",", ":")))
+    else:
+        print_text(data)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+NETWORK_STATE_PATH = Path("/tmp/nasbot-network-state.json")
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    value = read_text(path)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def cpu_times():
+    parts = (read_text("/proc/stat") or "").splitlines()[0].split()[1:]
+    values = [int(part) for part in parts]
+    idle = values[3] + values[4]
+    total = sum(values)
+    return idle, total
+
+
+def cpu_usage():
+    idle_a, total_a = cpu_times()
+    time.sleep(0.35)
+    idle_b, total_b = cpu_times()
+    total_delta = total_b - total_a
+    idle_delta = idle_b - idle_a
+    if total_delta <= 0:
+        return None
+    return round((1 - idle_delta / total_delta) * 100, 1)
+
+
+def cpu_temp():
+    candidates = list(Path("/sys/class/thermal").glob("thermal_zone*/temp"))
+    candidates += list(Path("/sys/class/hwmon").glob("hwmon*/temp*_input"))
+    readings = []
+    for path in candidates:
+        value = read_int(path)
+        if value is not None:
+            readings.append(value / 1000 if value > 1000 else value)
+    return round(max(readings), 1) if readings else None
+
+
+def mem_usage():
+    info = {}
+    for line in (read_text("/proc/meminfo") or "").splitlines():
+        key, value = line.split(":", 1)
+        info[key] = int(value.strip().split()[0]) * 1024
+    total = info.get("MemTotal")
+    available = info.get("MemAvailable")
+    if not total or available is None:
+        return None
+    used = total - available
+    return {
+        "used": used,
+        "total": total,
+        "percent": round(used / total * 100, 1),
+    }
+
+
+def disk_usage(path="/"):
+    usage = shutil.disk_usage(path)
+    return {
+        "used": usage.used,
+        "total": usage.total,
+        "percent": round(usage.used / usage.total * 100, 1),
+    }
+
+
+def format_bytes(value):
+    units = ["B", "KB", "MB", "GB", "TB"]
+    size = float(value)
+    for unit in units:
+        if size < 1024 or unit == units[-1]:
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} {unit}"
+        size /= 1024
+
+
+def format_rate(bytes_per_second):
+    if bytes_per_second is None:
+        return "n/a"
+    units = ["B/s", "KB/s", "MB/s", "GB/s"]
+    size = float(max(0, bytes_per_second))
+    for unit in units:
+        if size < 1024 or unit == units[-1]:
+            return f"{size:.1f} {unit}" if unit != "B/s" else f"{int(size)} {unit}"
+        size /= 1024
+
+
+def default_interface():
+    try:
+        result = subprocess.run(
+            ["ip", "route", "get", "1.1.1.1"],
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=3,
+        )
+        parts = result.stdout.split()
+        if "dev" in parts:
+            return parts[parts.index("dev") + 1]
+    except Exception:
+        return None
+    return None
+
+
+def network_counters(interface):
+    if not interface:
+        return None
+
+    for line in (read_text("/proc/net/dev") or "").splitlines():
+        if ":" not in line:
+            continue
+        name, values = line.split(":", 1)
+        if name.strip() != interface:
+            continue
+        fields = values.split()
+        return {"rx": int(fields[0]), "tx": int(fields[8])}
+    return None
+
+
+def network_usage():
+    interface = default_interface()
+    counters = network_counters(interface)
+    now = time.time()
+    if not counters:
+        return {
+            "interface": interface or "unknown",
+            "downloadBps": None,
+            "uploadBps": None,
+            "downloadText": "n/a",
+            "uploadText": "n/a",
+        }
+
+    previous = None
+    try:
+        previous = json.loads(NETWORK_STATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+
+    NETWORK_STATE_PATH.write_text(
+        json.dumps({"interface": interface, "rx": counters["rx"], "tx": counters["tx"], "time": now}),
+        encoding="utf-8",
+    )
+
+    download_bps = upload_bps = 0
+    if previous and previous.get("interface") == interface:
+        elapsed = max(0.001, now - previous.get("time", now))
+        download_bps = max(0, (counters["rx"] - previous.get("rx", counters["rx"])) / elapsed)
+        upload_bps = max(0, (counters["tx"] - previous.get("tx", counters["tx"])) / elapsed)
+
+    return {
+        "interface": interface,
+        "downloadBps": round(download_bps, 1),
+        "uploadBps": round(upload_bps, 1),
+        "downloadText": format_rate(download_bps),
+        "uploadText": format_rate(upload_bps),
+    }
+
+
+def uptime_text():
+    seconds = int(float(read_text("/proc/uptime").split()[0]))
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, _ = divmod(seconds, 60)
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def battery_snapshot():
+    script = Path("/usr/local/sbin/nasbot-battery-status")
+    if not script.exists():
+        return None
+    try:
+        result = subprocess.run(
+            [str(script), "--json"],
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        return json.loads(result.stdout)
+    except Exception as error:
+        return {"stateLabel": "Unavailable", "percentText": "Unavailable", "timeText": str(error)}
+
+
+def docker_summary():
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "--format", "{{.Names}}\t{{.Status}}"],
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=8,
+        )
+        rows = [line.split("\t", 1) for line in result.stdout.splitlines() if line.strip()]
+        return {
+            "running": len(rows),
+            "containers": [{"name": row[0], "status": row[1] if len(row) > 1 else ""} for row in rows[:6]],
+        }
+    except Exception as error:
+        return {"running": None, "containers": [], "error": str(error)}
+
+
+def http_check(url):
+    started = time.monotonic()
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "nas-discord-bot/1.0 (+https://nickjeong.ca)"},
+        )
+        with urllib.request.urlopen(request, timeout=6) as response:
+            latency_ms = round((time.monotonic() - started) * 1000)
+            return {"ok": 200 <= response.status < 400, "status": response.status, "latencyMs": latency_ms}
+    except Exception as error:
+        return {"ok": False, "status": None, "latencyMs": None, "error": str(error)}
+
+
+def main():
+    mem = mem_usage()
+    disk = disk_usage("/")
+    load1, load5, load15 = os.getloadavg()
+    data = {
+        "host": os.uname().nodename,
+        "generatedAt": int(time.time()),
+        "uptime": uptime_text(),
+        "cpu": {
+            "usagePercent": cpu_usage(),
+            "tempC": cpu_temp(),
+            "load1": round(load1, 2),
+            "load5": round(load5, 2),
+            "load15": round(load15, 2),
+        },
+        "memory": mem | {
+            "usedText": format_bytes(mem["used"]),
+            "totalText": format_bytes(mem["total"]),
+        },
+        "disk": disk | {
+            "usedText": format_bytes(disk["used"]),
+            "totalText": format_bytes(disk["total"]),
+        },
+        "battery": battery_snapshot(),
+        "network": network_usage(),
+        "docker": docker_summary(),
+        "site": {
+            "local": http_check("http://127.0.0.1:3010"),
+            "public": http_check("https://nickjeong.ca"),
+        },
+    }
+    print(json.dumps(data, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

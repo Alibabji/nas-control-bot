@@ -1,0 +1,74 @@
+{
+  "host": "ubuntu-nas",
+  "generatedAt": 1779038131,
+  "uptime": "11d 2h 45m",
+  "cpu": {
+    "usagePercent": 0,
+    "tempC": 40,
+    "load1": 0.06,
+    "load5": 0.14,
+    "load15": 0.08
+  },
+  "memory": {
+    "used": 2040109466,
+    "total": 15916519424,
+    "percent": 12.6,
+    "usedText": "1.9 GB",
+    "totalText": "14.8 GB"
+  },
+  "disk": {
+    "used": 91095080960,
+    "total": 1004298338304,
+    "percent": 9.1,
+    "usedText": "84.9 GB",
+    "totalText": "935.3 GB"
+  },
+  "battery": {
+    "stateKey": "plugged-in-full",
+    "stateLabel": "Plugged in, fully charged",
+    "percent": 99,
+    "percentText": "99%",
+    "acOnline": true,
+    "acText": "Plugged in",
+    "status": "Not charging",
+    "timeText": "Battery full",
+    "healthText": "81.6% of design",
+    "cycleCount": "443"
+  },
+  "network": {
+    "interface": "enx6c4cbc3798a8",
+    "downloadBps": 44564480,
+    "uploadBps": 8598323,
+    "downloadText": "42.5 MB/s",
+    "uploadText": "8.2 MB/s"
+  },
+  "docker": {
+    "running": 3,
+    "containers": [
+      {
+        "name": "nick-jeong-site",
+        "status": "Up 28 hours"
+      },
+      {
+        "name": "uptime-kuma",
+        "status": "Up 28 hours (healthy)"
+      },
+      {
+        "name": "portainer",
+        "status": "Up 11 days"
+      }
+    ]
+  },
+  "site": {
+    "local": {
+      "ok": true,
+      "status": 200,
+      "latencyMs": 11
+    },
+    "public": {
+      "ok": true,
+      "status": 200,
+      "latencyMs": 42
+    }
+  }
+}
