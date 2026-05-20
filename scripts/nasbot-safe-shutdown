@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOGGER_TAG="nasbot-safe-shutdown"
+DRY_RUN=0
+
+if [ "${1:-}" = "--dry-run" ]; then
+  DRY_RUN=1
+fi
+
+log() {
+  logger -t "$LOGGER_TAG" "$*"
+  printf '%s\n' "$*"
+}
+
+log "Critical battery shutdown requested by NAS Discord bot."
+
+if [ "$DRY_RUN" = "1" ]; then
+  log "Dry run requested; Docker containers and power state will not be changed."
+  exit 0
+fi
+
+if command -v docker >/dev/null 2>&1; then
+  containers="$(docker ps -q || true)"
+  if [ -n "$containers" ]; then
+    log "Stopping running Docker containers gracefully."
+    docker stop --time 45 $containers || log "Some Docker containers did not stop cleanly."
+  else
+    log "No running Docker containers found."
+  fi
+else
+  log "Docker command is not available."
+fi
+
+log "Flushing filesystem buffers."
+sync
+
+log "Powering off Ubuntu server."
+systemctl poweroff

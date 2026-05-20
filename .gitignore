@@ -5,6 +5,7 @@ node_modules/
 *.pid
 data/status-dashboard-message.json
 data/download-tokens.json
+data/low-battery-shutdown.json
 coverage/
 dist/
 .DS_Store

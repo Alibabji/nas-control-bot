@@ -13,6 +13,7 @@ The bot reads secrets from `/etc/nas-discord-bot.env`. Do not commit tokens or p
 - File uploads to allowed NAS roots
 - Direct file downloads with size-based fallback links
 - Battery status and access controls
+- Critical low-battery alert and safe shutdown guard
 
 ## Commands
 
@@ -24,6 +25,18 @@ The bot reads secrets from `/etc/nas-discord-bot.env`. Do not commit tokens or p
 - `/contact_count`
 - `/battery_status`
 - `/access`
+
+## Low Battery Shutdown
+
+The bot can safely power off the Ubuntu NAS when the battery is critically low. By default it triggers when the battery is at or below `10%` and the server is not plugged in.
+
+Relevant environment variables:
+
+- `DISCORD_BATTERY_ALERT_CHANNEL_ID=1506567792772780142`
+- `NASBOT_LOW_BATTERY_SHUTDOWN_PERCENT=10`
+- `NASBOT_SAFE_SHUTDOWN_SCRIPT=/usr/local/sbin/nasbot-safe-shutdown`
+
+Install `scripts/nasbot-safe-shutdown` to `/usr/local/sbin/` and allow the bot user to run only that script with passwordless sudo.
 
 ## Runtime notes
 

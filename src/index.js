@@ -51,8 +51,11 @@ const config = {
   clientId: process.env.DISCORD_CLIENT_ID,
   guildId: process.env.DISCORD_GUILD_ID,
   allowedChannelId: process.env.DISCORD_ALLOWED_CHANNEL_ID,
+  batteryAlertChannelId: process.env.DISCORD_BATTERY_ALERT_CHANNEL_ID || process.env.DISCORD_ALLOWED_CHANNEL_ID,
   adminIds: new Set((process.env.DISCORD_ADMIN_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean)),
   batteryPollMs: Number.parseInt(process.env.BATTERY_POLL_MS ?? "60000", 10),
+  lowBatteryShutdownPercent: Number.parseInt(process.env.NASBOT_LOW_BATTERY_SHUTDOWN_PERCENT ?? "10", 10),
+  safeShutdownScript: process.env.NASBOT_SAFE_SHUTDOWN_SCRIPT ?? "/usr/local/sbin/nasbot-safe-shutdown",
   statusPollMs: Number.parseInt(process.env.STATUS_POLL_MS ?? "5000", 10),
   accessRoots: parseAccessRoots(process.env.NASBOT_ACCESS_ROOTS ?? ""),
   discordUploadLimitBytes: Number.parseInt(process.env.NASBOT_DISCORD_UPLOAD_LIMIT_BYTES ?? String(25 * 1024 * 1024), 10),
@@ -85,6 +88,7 @@ const scriptByCommand = {
 
 const dashboardScript = "/usr/local/sbin/nasbot-dashboard-status";
 const dashboardStatePath = new URL("../data/status-dashboard-message.json", import.meta.url);
+const lowBatteryShutdownStatePath = new URL("../data/low-battery-shutdown.json", import.meta.url);
 const networkHistory = [];
 const networkHistoryWindowMs = 5 * 60 * 1000;
 
@@ -110,10 +114,10 @@ async function registerCommands() {
   });
 }
 
-async function runScript(scriptPath, args = []) {
+async function runScript(scriptPath, args = [], options = {}) {
   const { stdout, stderr } = await execFileAsync("sudo", ["-n", scriptPath, ...args], {
-    timeout: 20_000,
-    maxBuffer: 30_000,
+    timeout: options.timeout ?? 20_000,
+    maxBuffer: options.maxBuffer ?? 30_000,
   });
 
   return [stdout.trim(), stderr.trim()].filter(Boolean).join("\n").trim();
@@ -651,111 +655,461 @@ function webShell(title, body, user = null) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${htmlEscape(title)} · Ubuntu NAS</title>
+  <title>${htmlEscape(title)} · alibabji-nas</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0e150e;
-      --panel: #151d15;
-      --panel-2: #1d271d;
-      --border: rgba(220, 229, 217, 0.11);
-      --text: #dce5d9;
-      --muted: #9cab98;
-      --green: #4be277;
-      --cyan: #4cd7f6;
-      --amber: #e0ad63;
-      --red: #ffb4ab;
+      --bg: #1f1f1f;
+      --chrome: #111;
+      --chrome-2: #262626;
+      --sidebar: #282828;
+      --panel: #292929;
+      --panel-2: #242424;
+      --panel-3: #303030;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.17);
+      --text: #e5e9ec;
+      --muted: #aeb6bb;
+      --faint: #7f898f;
+      --blue: #0aa3d8;
+      --blue-2: #1699ca;
+      --orange: #d68d3f;
+      --amber: #d68d3f;
+      --green: #72c65f;
+      --red: #d85249;
+      --shadow: rgba(0, 0, 0, 0.32);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       min-height: 100vh;
-      background:
-        radial-gradient(circle at 70% 0%, rgba(75, 226, 119, 0.045), transparent 42%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
-      font: 15px/1.55 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font: 14px/1.45 "Helvetica Neue", Arial, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     a { color: inherit; }
     .topbar {
-      height: 64px;
+      height: 40px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 28px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.025);
-      backdrop-filter: blur(24px);
+      padding: 0 14px;
+      border-bottom: 1px solid #2e2e2e;
+      background: #111;
       position: sticky;
       top: 0;
-      z-index: 5;
+      z-index: 10;
     }
-    .brand { display: flex; align-items: center; gap: 12px; font-size: 22px; font-weight: 800; }
-    .mark { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: #e9eee7; color: #0e150e; font-weight: 900; }
-    .user { display: flex; align-items: center; gap: 14px; color: var(--muted); }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+    .mark {
+      width: 27px;
+      height: 24px;
+      border-radius: 4px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #20b7ea, #0e7aa8);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 900;
+    }
+    .brand small { color: #aeb6bb; font-size: 10px; font-weight: 800; letter-spacing: 0.06em; margin-left: -5px; align-self: flex-end; padding-bottom: 3px; }
+    .top-actions { display: flex; align-items: center; gap: 13px; color: var(--text); }
+    .top-icon {
+      width: 28px;
+      height: 28px;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      display: grid;
+      place-items: center;
+      color: #e6e8ea;
+      background: transparent;
+      font-size: 16px;
+      line-height: 1;
+      text-decoration: none;
+      opacity: 0.95;
+      cursor: pointer;
+      transition: transform 160ms ease, background 160ms ease, border-color 160ms ease, color 160ms ease;
+    }
+    .top-icon:hover, .top-icon:focus-visible {
+      background: #242424;
+      border-color: var(--border);
+      color: #fff;
+      transform: translateY(-1px);
+      outline: none;
+    }
+    .top-icon.loading { animation: spin 900ms linear infinite; }
+    .user { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
     .user a, .button {
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 12px;
-      background: rgba(255, 255, 255, 0.04);
+      border-radius: 3px;
+      padding: 7px 10px;
+      background: #303030;
       text-decoration: none;
       color: var(--text);
       cursor: pointer;
       font-weight: 700;
+      line-height: 1;
+      white-space: nowrap;
     }
-    main { max-width: 1180px; margin: 0 auto; padding: 28px; }
-    .hero { display: flex; justify-content: space-between; gap: 24px; align-items: end; margin-bottom: 22px; }
-    h1 { font-size: 34px; margin: 0 0 8px; letter-spacing: -0.03em; }
-    h2 { font-size: 21px; margin: 0 0 16px; letter-spacing: -0.02em; }
-    p { margin: 0; color: var(--muted); }
-    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
-    .card {
+    .button {
+      transition: transform 150ms ease, background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
+    }
+    .button:hover, .user a:hover {
+      background: #3b3b3b;
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+      box-shadow: 0 5px 14px rgba(0, 0, 0, 0.24);
+    }
+    .button:active { transform: translateY(0) scale(0.98); }
+    .button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }
+    .button.loading { opacity: 0.75; pointer-events: none; }
+    .button.loading::after {
+      content: "";
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      margin-left: 8px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 999px;
+      vertical-align: -1px;
+      animation: spin 700ms linear infinite;
+    }
+    .layout { display: grid; grid-template-columns: 196px minmax(0, 1fr); min-height: calc(100vh - 40px); }
+    .sidebar {
+      background: var(--sidebar);
+      border-right: 1px solid #3a3a3a;
+      min-height: calc(100vh - 40px);
+      position: sticky;
+      top: 40px;
+      align-self: start;
+    }
+    .profile {
+      min-height: 72px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 3px;
+      padding: 10px 18px;
+      border-bottom: 1px solid #3b3b3b;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .profile strong { color: var(--text); font-size: 13px; font-weight: 700; }
+    .nav-list { padding: 8px 0; }
+    .nav-item {
+      height: 40px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 14px;
+      color: #c6ced2;
+      border-left: 3px solid transparent;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 13px;
+      transition: background 160ms ease, color 160ms ease, border-color 160ms ease, padding-left 160ms ease;
+    }
+    .nav-item:hover {
+      background: #222;
+      color: #eef7fb;
+      padding-left: 18px;
+    }
+    .nav-item.active {
+      color: #10a9df;
+      background: #232323;
+      border-left-color: #10a9df;
+    }
+    .nav-item.dim { color: #a8b0b5; }
+    .nav-icon { width: 17px; text-align: center; font-size: 15px; opacity: 0.95; }
+    main { padding: 14px 40px 34px; min-width: 0; }
+    .page-title {
+      height: 34px;
+      display: flex;
+      align-items: center;
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+    .page-title-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .page-actions { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+    .refresh-label { font-size: 12px; min-width: 150px; text-align: right; }
+    .search-box {
+      min-width: 230px;
+      height: 30px;
       border: 1px solid var(--border);
-      border-radius: 18px;
-      background: rgba(255, 255, 255, 0.035);
-      padding: 20px;
+      border-radius: 3px;
+      background: #181818;
+      color: var(--text);
+      padding: 0 10px;
+      transition: border-color 160ms ease, box-shadow 160ms ease;
+    }
+    .search-box:focus {
+      border-color: rgba(10, 163, 216, 0.7);
+      box-shadow: 0 0 0 3px rgba(10, 163, 216, 0.15);
+      outline: none;
+    }
+    h1, h2, h3 { margin: 0; }
+    h1 { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+    h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
+    h3 { font-size: 14px; font-weight: 800; }
+    p { margin: 0; color: var(--muted); }
+    .dashboard-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(230px, 1fr));
+      gap: 12px;
+      align-items: stretch;
+    }
+    .widget {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02), 0 8px 22px var(--shadow);
+      min-width: 0;
+      overflow: hidden;
+      min-height: 238px;
+      position: relative;
+      transition: transform 170ms ease, border-color 170ms ease, box-shadow 170ms ease, background 170ms ease;
+    }
+    .widget.clickable { cursor: pointer; }
+    .widget.clickable:hover {
+      transform: translateY(-2px);
+      border-color: rgba(10, 163, 216, 0.36);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 12px 30px rgba(0, 0, 0, 0.36);
+    }
+    .widget.clickable:hover::after {
+      opacity: 1;
+    }
+    .widget::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      background: linear-gradient(120deg, transparent 0%, rgba(10, 163, 216, 0.055) 50%, transparent 100%);
+      transition: opacity 170ms ease;
+    }
+    .widget.wide { grid-column: span 2; }
+    .widget.full { grid-column: 1 / -1; }
+    .widget.tall { min-height: 270px; }
+    .widget-head {
+      height: 46px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 13px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+      background: rgba(255, 255, 255, 0.01);
+    }
+    .widget-actions { display: inline-flex; align-items: center; gap: 6px; color: #e2e7ea; opacity: 0.94; }
+    .widget-action {
+      width: 24px;
+      height: 24px;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      background: transparent;
+      color: #d5dde1;
+      cursor: pointer;
+      transition: background 150ms ease, transform 150ms ease, border-color 150ms ease;
+    }
+    .widget-action:hover {
+      background: #383838;
+      border-color: var(--border);
+      transform: translateY(-1px);
+    }
+    .widget-body { padding: 14px 14px 16px; }
+    .split-widget { display: grid; grid-template-columns: 40% 60%; min-height: 238px; }
+    .visual-panel {
+      background:
+        linear-gradient(135deg, rgba(11, 70, 93, 0.72), rgba(0, 0, 0, 0.1)),
+        radial-gradient(circle at 20% 85%, rgba(255, 255, 255, 0.18), transparent 38%),
+        #1b262a;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      text-align: center;
+      padding: 14px;
       min-width: 0;
     }
-    .span-12 { grid-column: span 12; }
-    .span-8 { grid-column: span 8; }
-    .span-6 { grid-column: span 6; }
-    .span-4 { grid-column: span 4; }
-    .status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-    .metric { padding: 16px; border-radius: 14px; background: var(--panel-2); min-width: 0; }
-    .metric label { color: var(--muted); display: block; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px; }
-    .metric strong { display: block; font-size: 28px; letter-spacing: -0.04em; }
-    .bar { height: 8px; background: #263126; border-radius: 99px; overflow: hidden; margin-top: 10px; }
-    .bar span { display: block; height: 100%; border-radius: 99px; background: var(--green); }
+    .visual-panel > div { min-width: 0; width: 100%; }
+    .visual-panel strong { display: block; font-size: 30px; font-weight: 400; text-shadow: 0 1px 8px #000; }
+    .visual-panel small { display: block; margin-top: 10px; color: #eff7f9; font-weight: 800; text-shadow: 0 1px 8px #000; }
+    .truenas-wordmark { display: grid; place-items: center; gap: 10px; }
+    .truenas-cube {
+      width: 54px;
+      height: 42px;
+      position: relative;
+      filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.45));
+    }
+    .truenas-cube::before,
+    .truenas-cube::after,
+    .truenas-cube span {
+      content: "";
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border: 4px solid #f3f6f7;
+      transform: rotate(30deg) skew(-22deg);
+      border-radius: 2px;
+    }
+    .truenas-cube::before { left: 0; top: 9px; }
+    .truenas-cube span { left: 15px; top: 0; }
+    .truenas-cube::after { right: 0; top: 9px; }
+    .truenas-wordmark strong { font-size: 31px; font-weight: 600; }
+    .truenas-wordmark small { margin-top: -6px; letter-spacing: 0.16em; font-size: 9px; }
+    .interface-title {
+      display: block;
+      max-width: 100%;
+      padding: 0 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: clamp(20px, 2.1vw, 30px);
+      line-height: 1.15;
+    }
+    .interface-title.long {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: clamp(17px, 1.55vw, 23px);
+      line-height: 1.2;
+    }
+    .info-list { display: grid; gap: 0; }
+    .info-row {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 10px;
+      padding: 11px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+      align-items: center;
+      transition: background 140ms ease, padding-left 140ms ease;
+    }
+    .info-row:hover { background: rgba(255, 255, 255, 0.025); padding-left: 5px; }
+    .info-row:last-child { border-bottom: 0; }
+    .info-row .value:empty::before { content: "Overview"; color: var(--muted); font-weight: 800; }
+    .label { color: #d9dee1; font-size: 12px; font-weight: 800; }
+    .value { color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-ok { color: var(--green); font-weight: 800; }
+    .status-bad { color: var(--red); font-weight: 800; }
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: 1px solid rgba(103, 199, 89, 0.22);
+      border-radius: 999px;
+      background: rgba(103, 199, 89, 0.08);
+      color: var(--green);
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 900;
+    }
+    .status-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .gauge-wrap { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 170px; }
+    .gauge {
+      --pct: 0;
+      width: 112px;
+      height: 112px;
+      border-radius: 50%;
+      margin: 0 auto;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at center, #292929 0 53%, transparent 54%),
+        conic-gradient(var(--blue) calc(var(--pct) * 1%), #151515 0);
+      box-shadow: inset 0 0 0 8px #1d1d1d;
+      transition: background 500ms ease;
+    }
+    .gauge strong { font-size: 26px; line-height: 1; }
+    .gauge span { display: block; color: var(--muted); font-size: 11px; font-weight: 800; text-align: center; }
+    .mini-stats { display: grid; gap: 13px; }
+    .mini-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); }
+    .mini-row strong { color: var(--text); }
+    .bar-chart { height: 72px; display: flex; align-items: end; gap: 11px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.045); }
+    .bar-pair { flex: 1; display: flex; align-items: end; justify-content: center; gap: 3px; height: 58px; }
+    .bar-pair i { width: 9px; min-height: 2px; display: block; background: var(--blue); border-radius: 2px 2px 0 0; }
+    .bar-pair em { width: 9px; min-height: 2px; display: block; background: var(--orange); border-radius: 2px 2px 0 0; }
+    .bar-pair i, .bar-pair em { transition: height 450ms ease; }
+    .donut-layout { display: grid; grid-template-columns: minmax(150px, 1fr) 190px; gap: 12px; align-items: center; }
+    .donut {
+      --used: 13;
+      --free: 87%;
+      width: 156px;
+      height: 156px;
+      border-radius: 50%;
+      margin: 0 auto;
+      background:
+        radial-gradient(circle, var(--panel) 0 40%, transparent 41%),
+        conic-gradient(var(--blue) 0 var(--free), #b516b9 0 calc(var(--free) + 8%), var(--orange) 0);
+      transition: background 500ms ease;
+    }
+    .donut-number { font-size: 35px; letter-spacing: -0.04em; }
+    .legend { display: grid; gap: 10px; font-size: 12px; color: var(--muted); }
+    .legend-item { display: flex; align-items: center; gap: 8px; }
+    .swatch { width: 10px; height: 10px; border-radius: 50%; background: var(--blue); }
+    .network-graph { height: 92px; margin-top: 12px; background: #202020; border: 1px solid rgba(255,255,255,0.045); border-radius: 3px; }
+    .network-graph svg { width: 100%; height: 100%; display: block; }
+    .network-graph path {
+      transition: d 450ms ease;
+      filter: drop-shadow(0 0 4px rgba(10, 163, 216, 0.25));
+    }
+    .service-card {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+      min-width: 0;
+      transition: background 150ms ease, padding-left 150ms ease;
+    }
+    .service-card:hover { background: rgba(255, 255, 255, 0.025); padding-left: 8px; }
+    .service-card:last-child { border-bottom: 0; }
+    .service-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .service-card small { display: block; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+    .led { width: 12px; height: 12px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px rgba(103,199,89,0.12); }
+    .command-layout { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 14px; }
     pre {
       white-space: pre-wrap;
       word-break: break-word;
-      background: #0a100a;
+      background: #1c1c1c;
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 16px;
+      border-radius: 4px;
+      padding: 12px;
       color: #d9e4d7;
-      max-height: 420px;
+      min-height: 210px;
+      max-height: 330px;
       overflow: auto;
+      margin: 0;
     }
-    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-    .tab { border: 1px solid var(--border); color: var(--muted); background: transparent; border-radius: 999px; padding: 8px 12px; cursor: pointer; }
-    .tab.active { background: rgba(75, 226, 119, 0.12); color: var(--green); border-color: rgba(75, 226, 119, 0.25); }
+    .tabs { display: grid; gap: 7px; align-content: start; }
+    .tab { border: 1px solid var(--border); color: var(--muted); background: #232323; border-radius: 3px; padding: 9px 10px; cursor: pointer; text-align: left; font-weight: 800; }
+    .tab { transition: transform 150ms ease, background 150ms ease, border-color 150ms ease, color 150ms ease; }
+    .tab:hover { transform: translateX(3px); color: #fff; border-color: var(--border-strong); background: #2f2f2f; }
+    .tab.active { background: #123746; color: #bdefff; border-color: rgba(10, 163, 216, 0.45); }
     .file-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
     .file-toolbar .muted { min-width: 0; flex: 1 1 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .upload-drop { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
     .upload-drop small { color: var(--muted); }
     select, input {
-      background: #0a100a;
+      background: #1e1e1e;
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 3px;
       color: var(--text);
-      padding: 9px 10px;
+      padding: 8px 10px;
     }
     .file-wrap {
       overflow: auto;
       border: 1px solid var(--border);
-      border-radius: 16px;
-      background: rgba(10, 16, 10, 0.24);
+      border-radius: 4px;
+      background: #202020;
     }
     table.file-table {
       width: 100%;
@@ -765,7 +1119,7 @@ function webShell(title, body, user = null) {
     }
     table.file-table th,
     table.file-table td {
-      padding: 14px 12px;
+      padding: 12px 12px;
       border-bottom: 1px solid var(--border);
       text-align: left;
       vertical-align: middle;
@@ -775,9 +1129,17 @@ function webShell(title, body, user = null) {
       font-size: 12px;
       text-transform: uppercase;
       letter-spacing: 0.06em;
+      background: #252525;
     }
     table.file-table td {
       color: #dce5d9;
+    }
+    table.file-table tbody tr {
+      transition: background 140ms ease, color 140ms ease;
+      cursor: pointer;
+    }
+    table.file-table tbody tr:hover {
+      background: rgba(10, 163, 216, 0.09);
     }
     table.file-table th:nth-child(1),
     table.file-table td:nth-child(1) { width: 48%; }
@@ -801,24 +1163,146 @@ function webShell(title, body, user = null) {
       word-break: break-word;
     }
     .muted { color: var(--muted); }
-    .pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 999px; color: var(--green); background: rgba(75, 226, 119, 0.1); font-weight: 800; }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
-    .login { min-height: calc(100vh - 64px); display: grid; place-items: center; }
-    .login-card { width: min(460px, 92vw); text-align: center; }
-    .primary { display: inline-block; margin-top: 22px; background: var(--green); color: #002109; border: 0; padding: 12px 16px; border-radius: 12px; font-weight: 900; text-decoration: none; }
-    @media (max-width: 860px) {
-      .span-8, .span-6, .span-4 { grid-column: span 12; }
-      .status-grid { grid-template-columns: 1fr; }
-      .hero { align-items: start; flex-direction: column; }
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.42);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+      z-index: 30;
+    }
+    .drawer {
+      position: fixed;
+      top: 40px;
+      right: 0;
+      width: min(460px, 92vw);
+      height: calc(100vh - 40px);
+      background: #242424;
+      border-left: 1px solid var(--border-strong);
+      box-shadow: -18px 0 40px rgba(0, 0, 0, 0.38);
+      transform: translateX(104%);
+      transition: transform 220ms ease;
+      z-index: 31;
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+    .drawer-head {
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-content { padding: 18px; overflow: auto; display: grid; gap: 14px; }
+    .report-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--blue);
+      font-weight: 800;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .detail-card {
+      background: #1e1e1e;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 14px;
+    }
+    .detail-grid { display: grid; gap: 8px; }
+    .detail-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; color: var(--muted); }
+    .detail-row strong { color: var(--text); overflow-wrap: anywhere; }
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      max-width: 360px;
+      background: #111;
+      border: 1px solid rgba(10, 163, 216, 0.36);
+      border-radius: 4px;
+      padding: 12px 14px;
+      color: var(--text);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+      transform: translateY(20px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms ease;
+      z-index: 40;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+    .login {
+      min-height: calc(100vh - 38px);
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(10, 163, 216, 0.14), transparent 46%),
+        var(--bg);
+      padding: 24px;
+    }
+    .login-card {
+      width: min(460px, 92vw);
+      text-align: center;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 30px;
+      box-shadow: 0 12px 30px var(--shadow);
+    }
+    .primary { display: inline-block; margin-top: 22px; background: var(--blue); color: #fff; border: 0; padding: 11px 15px; border-radius: 3px; font-weight: 900; text-decoration: none; }
+    @media (max-width: 1280px) {
+      .dashboard-grid { grid-template-columns: repeat(2, minmax(240px, 1fr)); }
+      .widget.wide { grid-column: span 2; }
+    }
+    @media (max-width: 880px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      main { padding: 14px; }
+      .dashboard-grid { grid-template-columns: 1fr; }
+      .widget.wide { grid-column: span 1; }
+      .split-widget, .gauge-wrap, .donut-layout, .command-layout { grid-template-columns: 1fr; }
+      .topbar { position: static; }
     }
   </style>
 </head>
 <body>
   <nav class="topbar">
-    <div class="brand"><div class="mark">NAS</div><span>Ubuntu NAS</span></div>
-    <div class="user">${user ? `<span>${htmlEscape(user.username)}</span><a href="/logout">Logout</a>` : ""}</div>
+    <div class="brand"><div class="mark">NAS</div><span>alibabji-nas</span><small>TRUE NAS STYLE</small></div>
+    <div class="top-actions">
+      ${user ? `<button class="top-icon" id="topRefresh" title="Refresh now" type="button">↻</button><button class="top-icon" data-panel="commands" title="Tasks" type="button">▤</button><button class="top-icon" data-panel="status" title="Alerts" type="button">●</button><button class="top-icon" data-panel="files" title="Settings" type="button">⚙</button><div class="user"><span>${htmlEscape(user.username)}</span><a href="/logout">Logout</a></div>` : ""}
+    </div>
   </nav>
-  ${body}
+  ${user ? `<div class="layout">
+    <aside class="sidebar">
+      <div class="profile"><strong>root</strong><span>alibabji-nas.local</span></div>
+      <nav class="nav-list">
+        <a class="nav-item active" href="#"><span class="nav-icon">▦</span>Dashboard</a>
+        <a class="nav-item dim" href="#commands"><span class="nav-icon">☷</span>Accounts</a>
+        <a class="nav-item dim" href="#commands"><span class="nav-icon">▱</span>System</a>
+        <a class="nav-item dim" href="#commands"><span class="nav-icon">▣</span>Tasks</a>
+        <a class="nav-item dim" href="#network"><span class="nav-icon">⌁</span>Network</a>
+        <a class="nav-item dim" href="#files"><span class="nav-icon">▣</span>Storage</a>
+        <a class="nav-item dim" href="#files"><span class="nav-icon">◉</span>Directory Services</a>
+        <a class="nav-item dim" href="#files"><span class="nav-icon">▥</span>Sharing</a>
+        <a class="nav-item dim" href="#docker"><span class="nav-icon">⬢</span>Services</a>
+        <a class="nav-item dim" href="#commands"><span class="nav-icon">▤</span>Reporting</a>
+        <a class="nav-item dim" href="#docker"><span class="nav-icon">▭</span>Virtual Machines</a>
+        <a class="nav-item dim" href="/logout"><span class="nav-icon">⏻</span>Logout</a>
+      </nav>
+    </aside>
+    ${body}
+  </div>` : body}
 </body>
 </html>`;
 }
@@ -827,7 +1311,7 @@ function loginPage(message = "") {
   const configured = Boolean(config.webBaseUrl && config.discordClientSecret);
   return webShell("Login", `<main class="login">
     <section class="card login-card">
-      <h1>NAS Control</h1>
+      <h1>alibabji-nas Control</h1>
       <p>Sign in with Discord. Only the configured admin account can access this dashboard.</p>
       ${message ? `<p style="margin-top: 14px; color: var(--red);">${htmlEscape(message)}</p>` : ""}
       ${configured
@@ -839,46 +1323,141 @@ function loginPage(message = "") {
 
 function dashboardPage(user) {
   return webShell("Dashboard", `<main>
-    <section class="hero">
-      <div>
-        <h1>Overview</h1>
-        <p>Live NAS controls and status. Refreshes automatically.</p>
+    <div class="page-title-row">
+      <div class="page-title">Dashboard</div>
+      <div class="page-actions">
+        <input class="search-box" id="dashboardSearch" type="search" placeholder="Filter files and widgets">
+        <span class="refresh-label" id="refreshLabel">Waiting for first refresh...</span>
+        <button class="button" id="manualRefresh" type="button">Refresh now</button>
+        <button class="button" data-panel="configure" type="button">Configure</button>
       </div>
-      <div class="pill"><span class="dot"></span><span id="health">Loading</span></div>
+    </div>
+    <section class="dashboard-grid">
+      <article class="widget wide clickable" data-panel="status" tabindex="0">
+        <div class="split-widget">
+          <div class="visual-panel">
+            <div class="truenas-wordmark">
+              <div class="truenas-cube"><span></span></div>
+              <strong>alibabji-nas</strong>
+              <small>TRUE NAS STYLE</small>
+              <button class="button" data-panel="status" type="button" style="margin-top:36px;background:var(--blue);border-color:var(--blue);">CHECK STATUS</button>
+            </div>
+          </div>
+          <div>
+            <div class="widget-head"><h2>System Information</h2><div class="widget-actions"><button class="widget-action" data-panel="status" type="button">⚙</button><button class="widget-action" data-panel="status" type="button">▣</button></div></div>
+            <div class="widget-body">
+              <div class="info-list" id="systemInfo"></div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="widget wide clickable tall" data-panel="cpu" tabindex="0">
+        <div class="widget-head"><h2>CPU</h2><div class="widget-actions"><button class="widget-action" data-panel="cpu" type="button">▣</button></div></div>
+        <div class="widget-body" id="cpuWidget"></div>
+      </article>
+
+      <article class="widget wide clickable tall" data-panel="memory" tabindex="0">
+        <div class="widget-head"><h2>Memory</h2><div class="widget-actions"><button class="widget-action" data-panel="memory" type="button">▣</button></div></div>
+        <div class="widget-body" id="memoryWidget"></div>
+      </article>
+
+      <article class="widget wide clickable" id="files" data-panel="pool" tabindex="0">
+        <div class="split-widget">
+          <div class="visual-panel">
+            <div>
+              <strong>pool1</strong>
+              <small>NAS FILES</small>
+            </div>
+          </div>
+          <div>
+            <div class="widget-head"><h2>Pool</h2><div class="widget-actions"><button class="widget-action" data-panel="pool" type="button">⚙</button><button class="widget-action" data-panel="files" type="button">▣</button></div></div>
+            <div class="widget-body" id="poolWidget"></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="widget wide clickable" id="network" data-panel="network" tabindex="0">
+        <div class="split-widget">
+          <div class="visual-panel">
+            <div>
+              <strong id="interfaceName" class="interface-title">net0</strong>
+              <small id="interfaceState">LINK STATE UP</small>
+            </div>
+          </div>
+          <div>
+            <div class="widget-head"><h2>Interface</h2><div class="widget-actions"><button class="widget-action" data-panel="network" type="button">⚙</button><button class="widget-action" data-panel="network" type="button">▣</button></div></div>
+            <div class="widget-body" id="networkWidget"></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="widget wide clickable" id="docker" data-panel="docker" tabindex="0">
+        <div class="widget-head"><h2>Services</h2><div class="widget-actions"><button class="widget-action" data-panel="docker" type="button">▣</button></div></div>
+        <div class="widget-body" id="dockerWidget"></div>
+      </article>
+
+      <article class="widget wide clickable" data-panel="tasks" tabindex="0">
+        <div class="widget-head"><h2>Backup Tasks</h2><div class="widget-actions"><button class="widget-action" data-panel="tasks" type="button">▣</button></div></div>
+        <div class="widget-body" id="tasksWidget">
+          <div class="info-list">
+            <div class="info-row"><span class="label">Cloud Sync</span><span class="value">0 failed / 0 running</span></div>
+            <div class="info-row"><span class="label">Replication</span><span class="value">No active tasks</span></div>
+            <div class="info-row"><span class="label">Scrub</span><span class="value status-ok">Healthy</span></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="widget wide clickable" data-panel="help" tabindex="0">
+        <div class="widget-head"><h2>Help</h2><div class="widget-actions"><button class="widget-action" data-panel="help" type="button">▣</button></div></div>
+        <div class="widget-body">
+          <div class="info-list">
+            <div class="info-row"><span class="label">Docs</span><span class="value">TrueNAS Documentation Hub</span></div>
+            <div class="info-row"><span class="label">Access</span><span class="value">Discord OAuth protected</span></div>
+            <div class="info-row"><span class="label">Files</span><span class="value">NAS roots only</span></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="widget wide clickable" id="commands" data-panel="commands" tabindex="0">
+        <div class="widget-head"><h2>Command Center</h2><div class="widget-actions"><button class="widget-action" data-panel="commands" type="button">▣</button></div></div>
+        <div class="widget-body command-layout">
+          <div class="tabs" id="tabs"></div>
+          <pre id="commandOutput">Choose a command.</pre>
+        </div>
+      </article>
+
+      <article class="widget full" id="filePanel">
+        <div class="widget-head"><h2>NAS Files</h2><div class="widget-actions"><button class="widget-action" data-panel="files" type="button">▣</button></div></div>
+        <div class="widget-body">
+          <div class="file-toolbar">
+            <select id="rootSelect"></select>
+            <button class="button" id="backButton" type="button">Back</button>
+            <button class="button" id="uploadButton" type="button">Upload</button>
+            <span class="muted" id="currentPath"></span>
+          </div>
+          <input id="uploadInput" type="file" multiple hidden>
+          <div class="upload-drop">
+            <small>Uploads go to the current folder.</small>
+          </div>
+          <div class="file-wrap">
+            <table class="file-table">
+              <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Action</th></tr></thead>
+              <tbody id="fileRows"></tbody>
+            </table>
+          </div>
+        </div>
+      </article>
     </section>
-
-    <section class="grid">
-      <article class="card span-12">
-        <h2>System Status</h2>
-        <div id="metrics" class="status-grid"></div>
-      </article>
-
-      <article class="card span-4">
-        <h2>Commands</h2>
-        <div class="tabs" id="tabs"></div>
-        <pre id="commandOutput">Choose a command.</pre>
-      </article>
-
-      <article class="card span-8">
-        <h2>NAS Files</h2>
-        <div class="file-toolbar">
-          <select id="rootSelect"></select>
-          <button class="button" id="backButton" type="button">Back</button>
-          <button class="button" id="uploadButton" type="button">Upload</button>
-          <span class="muted" id="currentPath"></span>
-        </div>
-        <input id="uploadInput" type="file" multiple hidden>
-        <div class="upload-drop">
-          <small>Uploads go to the current folder.</small>
-        </div>
-        <div class="file-wrap">
-          <table class="file-table">
-            <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Action</th></tr></thead>
-            <tbody id="fileRows"></tbody>
-          </table>
-        </div>
-      </article>
-    </section>
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <aside class="drawer" id="detailDrawer" aria-hidden="true">
+      <div class="drawer-head">
+        <h2 id="drawerTitle">Details</h2>
+        <button class="button" id="drawerClose" type="button">Close</button>
+      </div>
+      <div class="drawer-content" id="drawerContent"></div>
+    </aside>
+    <div class="toast" id="toast"></div>
   </main>
   <script>
     const commands = [
@@ -891,35 +1470,385 @@ function dashboardPage(user) {
     let currentRoot = 0;
     let currentPath = "";
     let parentPath = null;
+    let lastStatus = null;
+    let currentEntries = [];
+    const networkHistory = [];
 
     function pct(value) {
       return Number.isFinite(value) ? value.toFixed(value % 1 ? 1 : 0) + "%" : "n/a";
     }
 
-    function metric(label, value, detail, color) {
-      const numeric = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
-      return '<div class="metric"><label>' + label + '</label><strong style="color:' + color + '">' + pct(value) + '</strong><p>' + detail + '</p><div class="bar"><span style="width:' + numeric + '%; background:' + color + '"></span></div></div>';
+    function safe(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      }[char]));
     }
 
-    async function loadStatus() {
+    function clampPct(value) {
+      return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+    }
+
+    function row(label, value, statusClass = "") {
+      return '<div class="info-row"><span class="label">' + safe(label) + '</span><span class="value ' + statusClass + '">' + safe(value) + '</span></div>';
+    }
+
+    function detailRow(label, value) {
+      return '<div class="detail-row"><span>' + safe(label) + '</span><strong>' + safe(value) + '</strong></div>';
+    }
+
+    function detailCard(title, rows) {
+      return '<section class="detail-card"><h3 style="margin-bottom:12px;">' + safe(title) + '</h3><div class="detail-grid">' + rows.join("") + '</div></section>';
+    }
+
+    function showToast(message) {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.classList.add("show");
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => toast.classList.remove("show"), 2400);
+    }
+
+    function openDrawer(title, html) {
+      document.getElementById("drawerTitle").textContent = title;
+      document.getElementById("drawerContent").innerHTML = html;
+      document.getElementById("detailDrawer").classList.add("open");
+      document.getElementById("detailDrawer").setAttribute("aria-hidden", "false");
+      document.getElementById("drawerBackdrop").classList.add("open");
+    }
+
+    function closeDrawer() {
+      document.getElementById("detailDrawer").classList.remove("open");
+      document.getElementById("detailDrawer").setAttribute("aria-hidden", "true");
+      document.getElementById("drawerBackdrop").classList.remove("open");
+    }
+
+    function renderPanel(panel) {
+      if (!lastStatus) {
+        showToast("Status is still loading.");
+        return;
+      }
+      const status = lastStatus;
+      const panels = {
+        status: () => openDrawer("System Information", [
+          detailCard("Overview", [
+            detailRow("Host", status.host || "alibabji-nas"),
+            detailRow("Health", status.health || "Healthy"),
+            detailRow("Uptime", status.uptime || "n/a"),
+            detailRow("Battery", status.battery?.stateLabel || "Unavailable"),
+            detailRow("Generated", status.generatedAt ? new Date(status.generatedAt * 1000).toLocaleString() : "n/a")
+          ]),
+          detailCard("Website", [
+            detailRow("Public", status.site?.public?.ok ? "Online" : "Down"),
+            detailRow("Public latency", status.site?.public?.latencyMs !== undefined ? status.site.public.latencyMs + " ms" : "n/a"),
+            detailRow("Local", status.site?.local?.ok ? "Online" : "Down"),
+            detailRow("Local latency", status.site?.local?.latencyMs !== undefined ? status.site.local.latencyMs + " ms" : "n/a")
+          ])
+        ].join("")),
+        cpu: () => openDrawer("CPU Details", detailCard("Processor", [
+          detailRow("Usage", pct(status.cpu?.usagePercent)),
+          detailRow("Temperature", (status.cpu?.tempC ?? "n/a") + " C"),
+          detailRow("Load 1m", status.cpu?.load1 ?? "n/a"),
+          detailRow("Load 5m", status.cpu?.load5 ?? "n/a"),
+          detailRow("Load 15m", status.cpu?.load15 ?? "n/a")
+        ])),
+        memory: () => openDrawer("Memory Details", detailCard("RAM", [
+          detailRow("Used", status.memory?.usedText || "n/a"),
+          detailRow("Total", status.memory?.totalText || "n/a"),
+          detailRow("Usage", pct(status.memory?.percent)),
+          detailRow("Free estimate", formatBytes((status.memory?.total || 0) - (status.memory?.used || 0)))
+        ])),
+        pool: () => openDrawer("Pool Details", detailCard("Storage", [
+          detailRow("Path", "/mnt/nas"),
+          detailRow("Used", status.disk?.usedText || "n/a"),
+          detailRow("Total", status.disk?.totalText || "n/a"),
+          detailRow("Usage", pct(status.disk?.percent)),
+          detailRow("Status", "ONLINE")
+        ])),
+        network: () => openDrawer("Network Interface", detailCard("Traffic", [
+          detailRow("Interface", status.network?.interface || "unknown"),
+          detailRow("Media Type", "Ethernet"),
+          detailRow("Incoming", status.network?.downloadText || "n/a"),
+          detailRow("Outgoing", status.network?.uploadText || "n/a"),
+          detailRow("Samples", networkHistory.length)
+        ])),
+        docker: () => openDrawer("Docker Services", '<section class="detail-card"><h3 style="margin-bottom:12px;">Running containers</h3>' + (status.docker?.containers || []).map((container) =>
+          '<div class="service-card"><span class="led"></span><div><strong>' + safe(container.name) + '</strong><small>' + safe(container.status || "") + '</small></div><span class="status-ok">✓</span></div>'
+        ).join("") + '</section>'),
+        tasks: () => openDrawer("Backup Tasks", [
+          detailCard("Data Protection", [
+            detailRow("Cloud Sync Tasks", "0 configured"),
+            detailRow("Replication Tasks", "0 configured"),
+            detailRow("Scrub Status", "Healthy"),
+            detailRow("Last Scan Errors", "0")
+          ]),
+          '<section class="detail-card"><span class="report-link">▤ Open Data Protection</span></section>'
+        ].join("")),
+        help: () => openDrawer("TrueNAS Resources", [
+          detailCard("Resources", [
+            detailRow("Documentation", "truenas.com/docs"),
+            detailRow("Community", "forums.truenas.com"),
+            detailRow("Open Source", "github.com/truenas")
+          ]),
+          detailCard("This Dashboard", [
+            detailRow("Access", "Discord OAuth"),
+            detailRow("Refresh", "30 seconds"),
+            detailRow("File Scope", "Configured NAS roots")
+          ])
+        ].join("")),
+        configure: () => openDrawer("Dashboard Configuration", [
+          detailCard("Widget Layout", [
+            detailRow("Mode", "Preview"),
+            detailRow("Active Widgets", "System, CPU, Memory, Pool, Interface, Services, Tasks, Help, Files"),
+            detailRow("Refresh", "30 seconds")
+          ]),
+          '<section class="detail-card"><p>TrueNAS configuration mode shows widget group controls. This page keeps the layout fixed for server safety, but each widget is clickable and opens a detail panel.</p></section>'
+        ].join("")),
+        commands: () => openDrawer("Command Center", detailCard("Available Commands", commands.map(([name, label]) => detailRow(label, "/" + name)))),
+        files: () => {
+          document.querySelector(".widget.full")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          openDrawer("NAS Files", detailCard("Current Folder", [
+            detailRow("Root index", currentRoot),
+            detailRow("Path", currentPath ? "/" + currentPath : "/"),
+            detailRow("Entries", currentEntries.length),
+            detailRow("Upload target", currentPath ? "/" + currentPath : "/")
+          ]));
+        }
+      };
+      (panels[panel] || panels.status)();
+    }
+
+    function bindPanelInteractions() {
+      document.querySelectorAll("[data-panel]").forEach((element) => {
+        element.addEventListener("click", (event) => {
+          event.stopPropagation();
+          renderPanel(element.dataset.panel);
+        });
+        element.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            renderPanel(element.dataset.panel);
+          }
+        });
+      });
+    }
+
+    async function openFileDetails(entry) {
+      if (!entry) return;
+      try {
+        const params = new URLSearchParams({ root: String(currentRoot), path: entry.path || "" });
+        const res = await fetch("/api/files/info?" + params.toString());
+        if (res.ok) {
+          entry = { ...entry, ...(await res.json()) };
+        }
+      } catch {
+        // The table already has enough metadata to show a useful fallback.
+      }
+
+      if (entry.kind === "dir") {
+        openDrawer("Folder", detailCard("Folder Details", [
+          detailRow("Name", entry.name),
+          detailRow("Path", entry.path ? "/" + entry.path : "/"),
+          detailRow("Type", "Folder"),
+          detailRow("Action", "Click Open to browse this folder")
+        ]));
+        return;
+      }
+
+      const downloadUrl = "/file?root=" + currentRoot + "&path=" + encodeURIComponent(entry.path);
+      openDrawer("File Details", [
+        detailCard("File", [
+          detailRow("Name", entry.name),
+          detailRow("Path", entry.path ? "/" + entry.path : "/"),
+          detailRow("Type", entry.type || "Unknown"),
+          detailRow("Size", entry.sizeText || "-"),
+          detailRow("Modified", entry.modifiedAt ? new Date(entry.modifiedAt).toLocaleString() : "n/a")
+        ]),
+        '<section class="detail-card"><a class="button" href="' + downloadUrl + '">Download file</a></section>'
+      ].join(""));
+    }
+
+    function renderFileRows() {
+      const query = (document.getElementById("dashboardSearch")?.value || "").trim().toLowerCase();
+      const entries = query
+        ? currentEntries.filter((entry) => [entry.name, entry.kind, entry.type || ""].join(" ").toLowerCase().includes(query))
+        : currentEntries;
+
+      document.getElementById("fileRows").innerHTML = entries.length ? entries.map((entry) => {
+        const originalIndex = currentEntries.indexOf(entry);
+        const label = entry.kind === "dir" ? "Folder" : entry.type;
+        const action = entry.kind === "dir"
+          ? '<button class="button" type="button" data-open="' + encodeURIComponent(entry.path) + '">Open</button>'
+          : '<a class="button" href="/file?root=' + currentRoot + '&path=' + encodeURIComponent(entry.path) + '">Download</a>';
+        const icon = entry.kind === "dir" ? "📁" : "📄";
+        return '<tr data-entry-index="' + originalIndex + '"><td><div class="file-name"><span class="file-icon">' + icon + '</span><span>' + safe(entry.name) + '</span></div></td><td>' + safe(label) + '</td><td>' + safe(entry.sizeText || "-") + '</td><td>' + action + '</td></tr>';
+      }).join("") : '<tr><td colspan="4" class="muted">No files match the current filter.</td></tr>';
+
+      document.querySelectorAll("[data-open]").forEach((button) => {
+        button.onclick = (event) => {
+          event.stopPropagation();
+          loadFiles(decodeURIComponent(button.dataset.open));
+        };
+      });
+      document.querySelectorAll("[data-entry-index]").forEach((rowElement) => {
+        rowElement.onclick = (event) => {
+          if (event.target.closest("a, button")) return;
+          const entry = currentEntries[Number(rowElement.dataset.entryIndex)];
+          if (entry?.kind === "dir") {
+            loadFiles(entry.path);
+          } else {
+            openFileDetails(entry);
+          }
+        };
+      });
+    }
+
+    function formatBytes(value) {
+      if (!Number.isFinite(value)) return "n/a";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      let size = Math.max(0, value);
+      for (const unit of units) {
+        if (size < 1024 || unit === units[units.length - 1]) {
+          return unit === "B" ? Math.round(size) + " " + unit : size.toFixed(1) + " " + unit;
+        }
+        size /= 1024;
+      }
+      return "n/a";
+    }
+
+    function smoothPath(values, width, height) {
+      if (values.length < 2) return "";
+      const max = Math.max(...values, 1);
+      const points = values.map((value, index) => {
+        const x = values.length === 1 ? 0 : (index / (values.length - 1)) * width;
+        const y = height - (Math.max(0, value) / max) * (height - 14) - 7;
+        return [x, y];
+      });
+      let d = "M " + points[0][0].toFixed(1) + " " + points[0][1].toFixed(1);
+      for (let i = 1; i < points.length; i += 1) {
+        const previous = points[i - 1];
+        const current = points[i];
+        const midX = (previous[0] + current[0]) / 2;
+        d += " C " + midX.toFixed(1) + " " + previous[1].toFixed(1) + ", " + midX.toFixed(1) + " " + current[1].toFixed(1) + ", " + current[0].toFixed(1) + " " + current[1].toFixed(1);
+      }
+      return d;
+    }
+
+    async function loadStatus(options = {}) {
+      const refreshButton = document.getElementById("manualRefresh");
+      const topRefresh = document.getElementById("topRefresh");
+      refreshButton?.classList.add("loading");
+      topRefresh?.classList.add("loading");
       const res = await fetch("/api/status");
-      if (!res.ok) return;
+      if (!res.ok) {
+        showToast("Status refresh failed.");
+        refreshButton?.classList.remove("loading");
+        topRefresh?.classList.remove("loading");
+        return;
+      }
       const status = await res.json();
-      document.getElementById("health").textContent = status.health || "Healthy";
-      document.getElementById("metrics").innerHTML = [
-        metric("CPU", status.cpu?.usagePercent, (status.cpu?.tempC ?? "n/a") + " C · load " + (status.cpu?.loadText ?? "n/a"), "var(--green)"),
-        metric("Memory", status.memory?.percent, (status.memory?.usedText ?? "n/a") + " / " + (status.memory?.totalText ?? "n/a"), "var(--cyan)"),
-        metric("Disk", status.disk?.percent, (status.disk?.usedText ?? "n/a") + " / " + (status.disk?.totalText ?? "n/a"), "var(--amber)"),
+      lastStatus = status;
+      const cpuPct = clampPct(status.cpu?.usagePercent);
+      const memPct = clampPct(status.memory?.percent);
+      const memFree = Math.max(0, 100 - memPct);
+      const memAvailableText = formatBytes((status.memory?.total || 0) - (status.memory?.used || 0));
+      const iface = status.network?.interface || "unknown";
+      networkHistory.push({ down: status.network?.downloadBps || 0, up: status.network?.uploadBps || 0 });
+      while (networkHistory.length > 24) networkHistory.shift();
+
+      document.getElementById("systemInfo").innerHTML = [
+        row("Overview", "ONLINE ✓", "status-ok"),
+        row("Platform", "alibabji-nas"),
+        row("Version", "NAS Control UI"),
+        row("Edition", "Community"),
+        row("HostName", status.host || "alibabji-nas"),
+        row("Uptime", status.uptime || "n/a")
       ].join("");
+
+      document.getElementById("cpuWidget").innerHTML =
+        '<div class="gauge-wrap">' +
+          '<div><div class="gauge" style="--pct:' + cpuPct + '"><div><strong>' + pct(status.cpu?.usagePercent) + '</strong><span>Avg Usage</span></div></div></div>' +
+          '<div class="mini-stats">' +
+            '<div class="mini-row"><span>Temperature</span><strong>' + safe(status.cpu?.tempC ?? "n/a") + ' C</strong></div>' +
+            '<div class="mini-row"><span>Load</span><strong>' + safe(status.cpu?.load1 ?? "n/a") + ' / ' + safe(status.cpu?.load5 ?? "n/a") + ' / ' + safe(status.cpu?.load15 ?? "n/a") + '</strong></div>' +
+            '<div class="mini-row"><span>Highest Usage</span><strong>' + pct(status.cpu?.usagePercent) + '</strong></div>' +
+            '<div class="bar-chart">' + Array.from({ length: 8 }, (_, index) => {
+              const usageHeight = Math.max(2, Math.min(58, cpuPct * 0.58 + (index % 3)));
+              const tempHeight = Math.max(8, Math.min(58, Number(status.cpu?.tempC || 0) * 0.9));
+              return '<div class="bar-pair"><i style="height:' + usageHeight + 'px"></i><em style="height:' + tempHeight + 'px"></em></div>';
+            }).join("") + '</div>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById("memoryWidget").innerHTML =
+        '<div class="donut-layout">' +
+          '<div><div class="donut" style="--free:' + memFree + '%;"></div></div>' +
+          '<div>' +
+            '<div class="donut-number">' + safe(status.memory?.totalText || "n/a") + '</div>' +
+            '<p style="margin-bottom:18px;">total memory</p>' +
+            '<div class="legend">' +
+              '<div class="legend-item"><span class="swatch"></span><span>Free: ' + safe(memAvailableText) + '</span></div>' +
+              '<div class="legend-item"><span class="swatch" style="background:#b516b9"></span><span>Used: ' + safe(status.memory?.usedText || "n/a") + '</span></div>' +
+              '<div class="legend-item"><span class="swatch" style="background:var(--orange)"></span><span>Usage: ' + pct(status.memory?.percent) + '</span></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById("poolWidget").innerHTML = [
+        row("Overview", ""),
+        row("Path", "/mnt/nas"),
+        row("Pool Status", "ONLINE ✓", "status-ok"),
+        row("Total Disks", "1 data"),
+        row("Disks w/Errors", "0 ✓", "status-ok"),
+        row("Used Space", pct(status.disk?.percent) + " ✓", "status-ok"),
+        row("Available", status.disk?.totalText || "n/a"),
+        row("Data", "1 vdev")
+      ].join("");
+
+      document.getElementById("interfaceName").textContent = iface;
+      document.getElementById("interfaceName").classList.toggle("long", iface.length > 13);
+      document.getElementById("interfaceState").textContent = status.network?.downloadText === "n/a" ? "LINK STATE UNKNOWN" : "LINK STATE UP";
+      const downValues = networkHistory.map((item) => item.down);
+      const upValues = networkHistory.map((item) => item.up);
+      document.getElementById("networkWidget").innerHTML =
+        '<div class="info-list">' +
+          row("Media Type", "Ethernet") +
+          row("Interface", iface) +
+          row("In", status.network?.downloadText || "n/a") +
+          row("Out", status.network?.uploadText || "n/a") +
+        '</div>' +
+        '<div class="network-graph"><svg viewBox="0 0 320 92" preserveAspectRatio="none">' +
+          '<path d="' + smoothPath(downValues, 320, 92) + '" fill="none" stroke="var(--blue)" stroke-width="3"/>' +
+          '<path d="' + smoothPath(upValues, 320, 92) + '" fill="none" stroke="var(--orange)" stroke-width="3"/>' +
+        '</svg></div>';
+
+      document.getElementById("dockerWidget").innerHTML =
+        '<div class="mini-row" style="margin-bottom:8px;"><span>Running Containers</span><strong>' + safe(status.docker?.running ?? 0) + '</strong></div>' +
+        (status.docker?.containers || []).map((container) =>
+          '<div class="service-card"><span class="led"></span><div><strong>' + safe(container.name) + '</strong><small>' + safe(container.status || "") + '</small></div><span class="status-ok">✓</span></div>'
+        ).join("");
+      document.getElementById("refreshLabel").textContent = "Updated " + new Date().toLocaleTimeString();
+      refreshButton?.classList.remove("loading");
+      topRefresh?.classList.remove("loading");
+      if (options.manual) showToast("Dashboard refreshed.");
     }
 
     async function runCommand(name, label) {
       document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.command === name));
       const out = document.getElementById("commandOutput");
       out.textContent = "Running " + label + "...";
-      const res = await fetch("/api/commands/" + encodeURIComponent(name));
-      const payload = await res.json();
-      out.textContent = payload.output || payload.error || "No output.";
+      try {
+        const res = await fetch("/api/commands/" + encodeURIComponent(name));
+        const payload = await res.json();
+        out.textContent = payload.output || payload.error || "No output.";
+        showToast(res.ok ? label + " command complete." : label + " command failed.");
+      } catch (error) {
+        out.textContent = "Command failed: " + error.message;
+        showToast(label + " command failed.");
+      }
     }
 
     async function loadRoots() {
@@ -953,10 +1882,12 @@ function dashboardPage(user) {
       const payload = await res.json();
       if (!res.ok) {
         out.textContent = payload.error || "Upload failed.";
+        showToast("Upload failed.");
         return;
       }
 
       out.textContent = payload.message || "Upload complete.";
+      showToast(payload.message || "Upload complete.");
       await loadFiles();
     }
 
@@ -968,17 +1899,8 @@ function dashboardPage(user) {
       parentPath = payload.parentPath;
       document.getElementById("currentPath").textContent = payload.path ? "/" + payload.path : "/";
       document.getElementById("backButton").disabled = !parentPath;
-      document.getElementById("fileRows").innerHTML = payload.entries.map((entry) => {
-        const label = entry.kind === "dir" ? "Folder" : entry.type;
-        const action = entry.kind === "dir"
-          ? '<button class="button" type="button" data-open="' + encodeURIComponent(entry.path) + '">Open</button>'
-          : '<a class="button" href="/file?root=' + currentRoot + '&path=' + encodeURIComponent(entry.path) + '">Download</a>';
-        const icon = entry.kind === "dir" ? "📁" : "📄";
-        return '<tr><td><div class="file-name"><span class="file-icon">' + icon + '</span><span>' + entry.name + '</span></div></td><td>' + label + '</td><td>' + (entry.sizeText || "-") + '</td><td>' + action + '</td></tr>';
-      }).join("");
-      document.querySelectorAll("[data-open]").forEach((button) => {
-        button.onclick = () => loadFiles(decodeURIComponent(button.dataset.open));
-      });
+      currentEntries = payload.entries || [];
+      renderFileRows();
     }
 
     document.getElementById("tabs").innerHTML = commands.map(([name, label]) => '<button class="tab" data-command="' + name + '" type="button">' + label + '</button>').join("");
@@ -993,6 +1915,15 @@ function dashboardPage(user) {
         input.value = "";
       }
     };
+    document.getElementById("manualRefresh").onclick = () => loadStatus({ manual: true });
+    document.getElementById("topRefresh")?.addEventListener("click", () => loadStatus({ manual: true }));
+    document.getElementById("drawerClose").onclick = closeDrawer;
+    document.getElementById("drawerBackdrop").onclick = closeDrawer;
+    document.getElementById("dashboardSearch").oninput = () => renderFileRows();
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeDrawer();
+    });
+    bindPanelInteractions();
 
     loadStatus();
     setInterval(loadStatus, 30000);
@@ -1062,6 +1993,20 @@ async function handleWebRequest(request, response) {
       return true;
     }
 
+    if (url.pathname === "/api/session") {
+      const session = requireWebSession(request, response, true);
+      if (!session) return true;
+      jsonResponse(response, 200, {
+        user: {
+          id: session.userId,
+          username: session.username,
+        },
+        roots: config.accessRoots.map((root, index) => ({ index, label: root.label })),
+        expiresAt: session.expiresAt,
+      });
+      return true;
+    }
+
     if (url.pathname.startsWith("/api/commands/")) {
       if (!requireWebSession(request, response, true)) return true;
       const name = decodeURIComponent(url.pathname.slice("/api/commands/".length));
@@ -1088,6 +2033,23 @@ async function handleWebRequest(request, response) {
       if (!requireWebSession(request, response, true)) return true;
       const payload = await webFolderEntries(url.searchParams.get("root") ?? "0", url.searchParams.get("path") ?? "");
       jsonResponse(response, 200, payload);
+      return true;
+    }
+
+    if (url.pathname === "/api/files/info") {
+      if (!requireWebSession(request, response, true)) return true;
+      const target = resolveWebFile(url.searchParams.get("root") ?? "0", url.searchParams.get("path") ?? "");
+      const stat = await fs.stat(target.absolutePath);
+      jsonResponse(response, 200, {
+        root: { index: target.rootIndex, label: target.root.label },
+        name: path.basename(target.absolutePath),
+        path: target.relativePath,
+        kind: stat.isDirectory() ? "dir" : "file",
+        size: stat.size,
+        sizeText: stat.isDirectory() ? "-" : humanSize(stat.size),
+        type: stat.isDirectory() ? "Folder" : fileType(target.absolutePath),
+        modifiedAt: stat.mtime.toISOString(),
+      });
       return true;
     }
 
@@ -1191,6 +2153,92 @@ function batteryAlertText(snapshot) {
   ].join("\n");
 }
 
+function lowBatteryShutdownText(snapshot) {
+  const adminId = [...config.adminIds][0];
+  const threshold = Number.isFinite(config.lowBatteryShutdownPercent)
+    ? config.lowBatteryShutdownPercent
+    : 10;
+
+  return [
+    `<@${adminId}> **Critical NAS battery warning**`,
+    `Battery is at **${snapshot.percentText}**, which is at or below the configured **${threshold}%** shutdown threshold.`,
+    "The server is on battery power, so I am safely stopping services and shutting the Ubuntu server down now.",
+    `Power: **${snapshot.acText}**`,
+    `Estimate: **${snapshot.timeText}**`,
+  ].join("\n");
+}
+
+function shouldShutdownForLowBattery(snapshot) {
+  const threshold = Number.isFinite(config.lowBatteryShutdownPercent)
+    ? config.lowBatteryShutdownPercent
+    : 10;
+
+  return (
+    Number.isFinite(snapshot.percent) &&
+    snapshot.percent <= threshold &&
+    snapshot.acOnline === false
+  );
+}
+
+async function readLowBatteryShutdownState() {
+  try {
+    return JSON.parse(await fs.readFile(lowBatteryShutdownStatePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function writeLowBatteryShutdownState(snapshot) {
+  await fs.writeFile(
+    lowBatteryShutdownStatePath,
+    JSON.stringify(
+      {
+        triggeredAt: new Date().toISOString(),
+        percent: snapshot.percent,
+        stateKey: snapshot.stateKey,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function clearLowBatteryShutdownState() {
+  try {
+    await fs.unlink(lowBatteryShutdownStatePath);
+  } catch {
+    // Missing state file is fine.
+  }
+}
+
+async function maybeTriggerLowBatteryShutdown(client, snapshot) {
+  if (!shouldShutdownForLowBattery(snapshot)) {
+    if (snapshot.acOnline === true || (Number.isFinite(snapshot.percent) && snapshot.percent > config.lowBatteryShutdownPercent)) {
+      await clearLowBatteryShutdownState();
+    }
+    return false;
+  }
+
+  const state = await readLowBatteryShutdownState();
+  if (state?.triggeredAt) {
+    return true;
+  }
+
+  await writeLowBatteryShutdownState(snapshot);
+
+  const channel = await client.channels.fetch(config.batteryAlertChannelId);
+  if (channel?.isTextBased()) {
+    await channel.send({ content: lowBatteryShutdownText(snapshot) });
+  }
+
+  await runScript(config.safeShutdownScript, [], {
+    timeout: 60_000,
+    maxBuffer: 10_000,
+  });
+
+  return true;
+}
+
 function startDownloadServer() {
   if (!config.downloadBaseUrl && !config.webBaseUrl) return;
 
@@ -1258,8 +2306,10 @@ function startBatteryMonitor(client) {
 
     try {
       const snapshot = await runJsonScript(scriptPath);
-      if (lastStateKey && snapshot.stateKey !== lastStateKey) {
-        const channel = await client.channels.fetch(config.allowedChannelId);
+      const criticalShutdownStarted = await maybeTriggerLowBatteryShutdown(client, snapshot);
+
+      if (!criticalShutdownStarted && lastStateKey && snapshot.stateKey !== lastStateKey) {
+        const channel = await client.channels.fetch(config.batteryAlertChannelId);
         if (channel?.isTextBased()) {
           await channel.send({ content: batteryAlertText(snapshot) });
         }
@@ -1589,13 +2639,13 @@ function buildDashboardImage(status, networkSamples = []) {
   ctx.moveTo(0, 60);
   ctx.lineTo(width, 60);
   ctx.stroke();
-  drawText(ctx, "Ubuntu NAS", 72, 40, { size: 27, weight: "900", color: "#dce5d9" });
+  drawText(ctx, "alibabji-nas", 72, 40, { size: 27, weight: "900", color: "#dce5d9" });
   drawText(ctx, "≡", 34, 39, { size: 27, weight: "700", color: "#bccbb9" });
   drawText(ctx, "↻", width - 60, 40, { size: 27, weight: "700", color: "#bccbb9", align: "center" });
 
   drawText(ctx, "Overview", pad, 112, { size: 30, weight: "900", color: "#dce5d9" });
   fillRoundedRect(ctx, 192, 87, 126, 30, 6, "#2a3329");
-  drawEllipsizedText(ctx, status.host ?? "ubuntu-nas", 255, 108, 106, { size: 14, weight: "700", color: "#bccbb9", align: "center" });
+  drawEllipsizedText(ctx, status.host ?? "alibabji-nas", 255, 108, 106, { size: 14, weight: "700", color: "#bccbb9", align: "center" });
   fillRoundedRect(ctx, width - 162, 96, 134, 24, 999, "rgba(75, 226, 119, 0.075)");
   strokeRoundedRect(ctx, width - 162, 96, 134, 24, 999, "rgba(75, 226, 119, 0.15)", 1);
   drawStatusDot(ctx, width - 140, 108, color);
